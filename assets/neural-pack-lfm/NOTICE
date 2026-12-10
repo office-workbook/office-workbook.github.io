@@ -1,0 +1,48 @@
+NOTICE — Neural Pack (LFM edition)
+====================================
+
+Model
+-----
+LFM2.5-1.2B-Instruct, ONNX export (dtype q4f16), by Liquid AI, Inc.
+Source repository: https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-ONNX
+Licensed under the LFM Open License v1.0. A copy of that license
+travels with this pack (the LICENSE file, listed in manifest.json
+and distributed alongside the weights) as Section 4(a) of the
+license requires.
+
+Modification notice (LFM Open License v1.0, Section 4(b))
+---------------------------------------------------------
+The model weights file onnx/model_q4f16.onnx_data (760,279,040
+bytes, SHA-256 46cfacc12941150620a3f644a5269e9baebd75d681cfa09cadeef71b8ed64ac2)
+is distributed BYTE-SPLIT into 37 sequential shard files of at most
+20 MiB each (model_q4f16.onnx_data.part001 … .part037), purely as a
+transport measure so no single file exceeds GitHub's per-file
+upload limit. The split changes no byte: concatenating the shards
+in order reproduces the original file exactly, which the pack's
+manifest.json proves — every shard carries its own SHA-256, and
+the reassembled file's SHA-256 equals the publisher's hash above
+(identical to the LFS object id Hugging Face publishes for the
+file). No weights were altered, re-quantized, pruned or otherwise
+modified. All other files in the pack (the ONNX graph, configs,
+tokenizer files, chat template, and this license) are distributed
+byte-for-byte as published.
+
+The browser loader (neural-loader.js) verifies every shard's
+SHA-256 on download and the reassembled file's SHA-256 before use,
+and refuses to run a pack that fails either check.
+
+License terms to know before redistributing
+-------------------------------------------
+- Redistribution is permitted with the LICENSE included and this
+  modification notice carried with modified files (Sections 4(a)
+  and 4(b)).
+- Commercial Use under this license is limited to Legal Entities
+  below the license's Threshold: annual revenue of US $10,000,000
+  (Section 5). Read the LICENSE file itself; this NOTICE is a
+  summary pointer, not a substitute.
+
+Attribution
+-----------
+LFM2.5 is a product of Liquid AI, Inc. This pack is an independent
+redistribution for on-device, in-browser inference; it is not
+affiliated with or endorsed by Liquid AI, Inc.
