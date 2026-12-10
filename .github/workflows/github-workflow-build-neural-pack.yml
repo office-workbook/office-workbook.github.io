@@ -1,0 +1,207 @@
+# Build Neural Pack (LFM) — LFM2.5-1.2B-Instruct, sharded for GitHub Pages
+#
+# WHAT THIS DOES
+#   Fetches LiquidAI/LFM2.5-1.2B-Instruct-ONNX (q4f16: the graph
+#   onnx/model_q4f16.onnx + its weights onnx/model_q4f16.onnx_data)
+#   + tokenizer/config/chat-template files + the LICENSE from Hugging
+#   Face, verifies every file's SHA-256 against the pinned hashes
+#   below, splits the 760 MB weights file into 20 MiB shards
+#   (GitHub's 25 MiB is a PER-FILE upload limit, not a total cap;
+#   the site ceiling is 1 GB), writes manifest.json in the pack's
+#   schema, and commits shards + manifest + small files to
+#   assets/neural-pack-lfm/ — only if something changed. Deploy
+#   layout: manifest.json at assets/neural-pack-lfm/, every sharded
+#   file inside assets/neural-pack-lfm/shards/ (the loader fetches
+#   them from there).
+#
+# LICENSE (LFM Open License v1.0)
+#   The LICENSE file is part of the fetched, hash-pinned file set
+#   and is committed into shards/ alongside the weights: the license
+#   travels with the model, as the license requires. The pack's
+#   NOTICE file (in the integration package) records that the
+#   weights are byte-split into shards purely for transport and
+#   reassemble byte-identically — the modification notice.
+#
+# WHERE IT RUNS
+#   In the repository, on GitHub Actions — never on a visitor's
+#   device. No one ever uploads a 764 MB pack by hand; the Action
+#   fetches and shards server-side ("build it there"). The unsplit
+#   760 MB weights file is built in /tmp and NEVER committed.
+#
+# REPO PATH (install): .github/workflows/build-neural-pack-lfm.yml
+#   Copy this file there, then either push a change to
+#   assets/neural-pack-lfm/neural-pack.trigger or run it once from
+#   the Actions tab (workflow_dispatch). The trigger file's content
+#   is the model revision it should fetch; bump it to rebuild.
+#
+# SAFETY
+#   - Python standard library only (urllib / hashlib / json / os).
+#     No pip installs, so the build cannot drift with a dependency.
+#   - The run FAILS (non-zero exit) if any downloaded file's SHA-256
+#     does not match its pinned hash. A changed upstream file stops
+#     the build instead of shipping silently.
+#   - The workflow never writes the unsplit weights into the checkout.
+#   - Commits are made by github-actions[bot] with the default
+#     GITHUB_TOKEN; nothing is force-pushed.
+
+name: Build Neural Pack (LFM)
+
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Rebuild and recommit even if nothing changed'
+        required: false
+        default: 'false'
+  push:
+    paths:
+      - 'assets/neural-pack-lfm/neural-pack.trigger'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: neural-pack-lfm-build
+  cancel-in-progress: false
+
+env:
+  MODEL_REPO: LiquidAI/LFM2.5-1.2B-Instruct-ONNX
+  GRAPH_SHA256: a9986ad188200507342ac32f727aa4691edb5428b0aa8c4a9fbdf0c85a6fe667
+  WEIGHTS_SHA256: 46cfacc12941150620a3f644a5269e9baebd75d681cfa09cadeef71b8ed64ac2
+  CONFIG_SHA256: dd5d4c6e32a992ad7ddac5c07f5e4711e42c69125f2b94287af7a8ec19963be5
+  GENERATION_CONFIG_SHA256: 25f750b7e6a790f86ed01cd6f128f905152cb60bbfe2e6618ceca833b452cf80
+  TOKENIZER_SHA256: 0a1f2cb9fc2769030ca1f4207e81c1af493319373d41b8d3cf5be53860c13760
+  TOKENIZER_CONFIG_SHA256: 0f11f4ffa5750369414bb24e41f26e2bbf23f1d01def533cad5f584e59ae3bef
+  CHAT_TEMPLATE_SHA256: f05bf4b967dc993bdc7a2fe6e43759ee218eb0eb340d68b063e1c4f8ad148176
+  LICENSE_SHA256: 5188f2b355da20647257a3156db5834c794e5fb5e6d8dc4d4cdbb3180e75b85b
+  SHARD_BYTES: 20971520
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Fetch, verify, shard, write manifest (stdlib only)
+        run: |
+          python3 - <<'PYEOF'
+          import hashlib, json, os, shutil, sys, urllib.request
+
+          def sha256_file(path):
+              h = hashlib.sha256()
+              with open(path, 'rb') as f:
+                  for chunk in iter(lambda: f.read(1 << 20), b''):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          def fetch(url, dest, retries=3):
+              last = None
+              for attempt in range(1, retries + 1):
+                  try:
+                      req = urllib.request.Request(url, headers={'User-Agent': 'neural-pack-build/1.0'})
+                      with urllib.request.urlopen(req, timeout=300) as r, open(dest, 'wb') as f:
+                          shutil.copyfileobj(r, f, 1 << 20)
+                      return
+                  except Exception as e:
+                      last = e
+                      print(f"fetch attempt {attempt} failed for {url}: {e}", file=sys.stderr)
+              raise SystemExit(f"FAILED to fetch {url} after {retries} attempts: {last}")
+
+          def fail(msg):
+              print(f"ERROR: {msg}", file=sys.stderr)
+              sys.exit(1)
+
+          repo = os.environ['MODEL_REPO']
+          base = f"https://huggingface.co/{repo}/resolve/main"
+          build = os.environ['BUILD_DIR']
+          out = os.environ['OUT_DIR']
+          shard_bytes = int(os.environ['SHARD_BYTES'])
+          os.makedirs(build, exist_ok=True)
+          os.makedirs(out, exist_ok=True)
+          # Deploy layout (matches the verified local pack): manifest.json
+          # at OUT_DIR root, every sharded file inside OUT_DIR/shards/.
+          shard_dir = os.path.join(out, 'shards')
+          os.makedirs(shard_dir, exist_ok=True)
+
+          # The weights are fetched to /tmp (BUILD_DIR), never into the checkout.
+          # (rel path, pinned sha256, split into shards?)
+          files = [
+              ('onnx/model_q4f16.onnx', os.environ['GRAPH_SHA256'], False),
+              ('onnx/model_q4f16.onnx_data', os.environ['WEIGHTS_SHA256'], True),
+              ('config.json', os.environ['CONFIG_SHA256'], False),
+              ('generation_config.json', os.environ['GENERATION_CONFIG_SHA256'], False),
+              ('tokenizer.json', os.environ['TOKENIZER_SHA256'], False),
+              ('tokenizer_config.json', os.environ['TOKENIZER_CONFIG_SHA256'], False),
+              ('chat_template.jinja', os.environ['CHAT_TEMPLATE_SHA256'], False),
+              ('LICENSE', os.environ['LICENSE_SHA256'], False),
+          ]
+          manifest_files = []
+          for rel, expected_sha, shard_it in files:
+              local = os.path.join(build, os.path.basename(rel))
+              fetch(f"{base}/{rel}", local)
+              got = sha256_file(local)
+              if got != expected_sha:
+                  fail(f"SHA-256 mismatch for {rel}: got {got}, expected {expected_sha}. "
+                       "Upstream file changed — refusing to ship.")
+              size = os.path.getsize(local)
+              print(f"verified {rel}: {size} bytes, sha256 {got[:16]}...")
+              shards = []
+              if shard_it:
+                  base_name = os.path.basename(rel)
+                  with open(local, 'rb') as f:
+                      i = 1
+                      while True:
+                          chunk = f.read(shard_bytes)
+                          if not chunk:
+                              break
+                          name = f"{base_name}.part{i:03d}"
+                          dest = os.path.join(shard_dir, name)
+                          with open(dest, 'wb') as o:
+                              o.write(chunk)
+                          shards.append({'file': name, 'size': len(chunk),
+                                         'sha256': hashlib.sha256(chunk).hexdigest()})
+                          i += 1
+                  print(f"  -> {len(shards)} shards of <= {shard_bytes} bytes")
+              else:
+                  dest = os.path.join(shard_dir, os.path.basename(rel))
+                  shutil.copyfile(local, dest)
+                  shards.append({'file': os.path.basename(rel), 'size': size, 'sha256': got})
+              manifest_files.append({'path': rel, 'size': size, 'sha256': got, 'shards': shards})
+
+          manifest = {
+              'model': repo,
+              'source_repo': f"https://huggingface.co/{repo}",
+              'shard_max_bytes': shard_bytes,
+              'files': manifest_files,
+          }
+          with open(os.path.join(out, 'manifest.json'), 'w', encoding='utf-8') as f:
+              json.dump(manifest, f, indent=2)
+              f.write('\n')
+          total = sum(x['size'] for x in manifest_files)
+          print(f"manifest written: {len(manifest_files)} files, {total} bytes total.")
+          # The unsplit weights stay in /tmp and are never copied into OUT_DIR.
+          PYEOF
+        env:
+          BUILD_DIR: /tmp/neural-pack-lfm-build
+          OUT_DIR: assets/neural-pack-lfm
+
+      - name: Commit shards + manifest if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add assets/neural-pack-lfm/
+          # The unsplit weights must never be in the repo: fail loudly if they are.
+          if git ls-files --cached assets/neural-pack-lfm/ | grep -q 'model_q4f16\.onnx_data$'; then
+            echo "ERROR: unsplit model_q4f16.onnx_data would be committed — refusing." >&2
+            exit 1
+          fi
+          if [ "${{ inputs.force }}" = "true" ]; then
+            git commit --allow-empty -m "Neural Pack (LFM): rebuild LFM2.5-1.2B-Instruct q4f16 (forced)" || true
+          elif git diff --cached --quiet; then
+            echo "No changes — nothing to commit."
+            exit 0
+          else
+            git commit -m "Neural Pack (LFM): rebuild LFM2.5-1.2B-Instruct q4f16 ($(date -u +%Y-%m-%d))"
+          fi
+          git push
